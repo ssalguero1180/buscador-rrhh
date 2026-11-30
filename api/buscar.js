@@ -20,31 +20,6 @@ function clasificarConfianza(email) {
   return 'baja';
 }
 
-// Timeout reducido a 1.5s para no superar los 10s de Vercel
-async function extraerEmailsDeUrl(url) {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1500);
-
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
-    });
-    clearTimeout(timeout);
-
-    if (!res.ok) return [];
-    const html = await res.text();
-    const encontrados = html.match(EMAIL_REGEX) || [];
-
-    return [...new Set(encontrados)]
-      .map(e => e.toLowerCase())
-      .filter(e => !DOMINIOS_IGNORADOS.some(dom => e.endsWith(dom)))
-      .filter(e => !/\.(png|jpg|jpeg|gif|svg|webp|css|js)$/.test(e));
-  } catch {
-    return [];
-  }
-}
-
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Método no permitido' });
@@ -57,11 +32,11 @@ export default async function handler(req, res) {
   }
 
   if (!SERPER_API_KEY) {
-    return res.status(500).json({ error: 'Falta la variable SERPER_API_KEY en Vercel' });
+    return res.status(500).json({ error: 'Falta configurar SERPER_API_KEY en Vercel' });
   }
 
   try {
-    // 1. Verificar caché existente
+    // 1. Revisar caché en Supabase
     if (!forzarRefresco) {
       const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
       const { data: cache } = await supabaseAdmin
@@ -85,8 +60,8 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. Consulta limpia en texto plano a Serper API
-    const query = `${ciudad} ${provincia} ${industria} rrhh recursos humanos contacto email`;
+    // 2. Consulta a Serper API en texto plano
+    const query = `${ciudad} ${provincia} ${industria} rrhh contacto email`;
 
     const serperRes = await fetch('https://google.serper.dev/search', {
       method: 'POST',
@@ -100,44 +75,42 @@ export default async function handler(req, res) {
     const serperData = await serperRes.json();
 
     if (!serperRes.ok || serperData.message) {
-      return res.status(500).json({ error: serperData.message || 'Error al conectar con Serper API' });
+      return res.status(500).json({ error: serperData.message || 'Clave de Serper inválida o error en la API' });
     }
 
     const items = serperData.organic || [];
     const nuevasEmpresas = [];
 
-    // 3. Procesar solo los primeros 4 resultados para responder rápido
-    await Promise.all(
-      items.slice(0, 4).map(async (item) => {
-        const emailsEnSnippet = (item.snippet || '').match(EMAIL_REGEX) || [];
-        const emailsEnWeb = await extraerEmailsDeUrl(item.link);
-        const todosLosEmails = [...new Set([...emailsEnSnippet, ...emailsEnWeb].map(e => e.toLowerCase()))]
-          .filter(e => !DOMINIOS_IGNORADOS.some(dom => e.endsWith(dom)));
+    // 3. Procesamiento ultrarrápido desde los snippets de la API
+    for (const item of items) {
+      const textoCompleto = `${item.title || ''} ${item.snippet || ''}`;
+      const emailsEncontrados = (textoCompleto.match(EMAIL_REGEX) || [])
+        .map(e => e.toLowerCase())
+        .filter(e => !DOMINIOS_IGNORADOS.some(dom => e.endsWith(dom)));
 
-        const nombreLimpio = item.title.split('|')[0].split('-')[0].trim().slice(0, 80);
+      const nombreLimpio = item.title ? item.title.split('|')[0].split('-')[0].trim().slice(0, 80) : '';
 
-        for (const email of todosLosEmails) {
-          nuevasEmpresas.push({
-            nombre: nombreLimpio || new URL(item.link).hostname,
-            industria,
-            provincia,
-            ciudad,
-            sitio_web: item.link,
-            email_rrhh: email,
-            nivel_confianza: clasificarConfianza(email)
-          });
-        }
-      })
-    );
+      for (const email of emailsEncontrados) {
+        nuevasEmpresas.push({
+          nombre: nombreLimpio || new URL(item.link).hostname,
+          industria,
+          provincia,
+          ciudad,
+          sitio_web: item.link,
+          email_rrhh: email,
+          nivel_confianza: clasificarConfianza(email)
+        });
+      }
+    }
 
-    // 4. Guardar resultados en Supabase si se encontraron datos
+    // 4. Guardar en Supabase
     if (nuevasEmpresas.length > 0) {
       await supabaseAdmin
         .from('empresas')
         .upsert(nuevasEmpresas, { onConflict: 'nombre,email_rrhh,ciudad', ignoreDuplicates: true });
     }
 
-    // 5. Actualizar registro en caché
+    // 5. Actualizar registro de caché
     await supabaseAdmin
       .from('busquedas_cache')
       .upsert(
@@ -145,7 +118,7 @@ export default async function handler(req, res) {
         { onConflict: 'industria,provincia,ciudad' }
       );
 
-    // 6. Retornar empresas encontradas
+    // 6. Retornar empresas
     const { data: resultadoFinal } = await supabaseAdmin
       .from('empresas')
       .select('*')
@@ -162,21 +135,4 @@ export default async function handler(req, res) {
 }
 ```[cite: 2]
 
----
-
-### Pasos finales para aplicar el cambio
-
-<Steps>
-  <Step subtitle="Código" title="Guardar el nuevo api/buscar.js">
-    Sustituye el contenido completo del archivo `api/buscar.js` en tu proyecto por el código anterior y sube los cambios (git push).
-    *Verification:* Asegúrate de guardar el archivo antes de hacer el despliegue.
-  </Step>
-  <Step subtitle="Vercel" title="Hacer Redeploy">
-    Ve a la pestaña **Deployments** de tu proyecto en Vercel, haz clic en los tres puntos del último despliegue y selecciona **Redeploy**.
-    *Verification:* El nuevo despliegue incluirá los tiempos de ejecución optimizados.
-  </Step>
-</Steps>
-
-<ElicitationsGroup message="Si continúas experimentando inconvenientes tras el despliegue:">
-  <Elicitation label="Ver logs de Vercel" query="¿Cómo abro y reviso los Runtime Logs en Vercel para ver los errores del backend en tiempo real?"/>
-</ElicitationsGroup>
+Haz el **Redeploy** en Vercel después de cambiar la clave y actualizar el código. Funcionará de inmediato.
