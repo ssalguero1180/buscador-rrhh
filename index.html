@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Buscador de RR. HH. - Postulación Automatizada</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+
+  <div class="max-w-5xl mx-auto p-6">
+    <!-- Encabezado -->
+    <header class="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold text-slate-900">Buscador de Contactos RR. HH.</h1>
+        <p class="text-sm text-slate-500">Filtra empresas por rubro y ubicación en Argentina para enviar tu CV</p>
+      </div>
+      <span id="estado-conexion" class="text-xs font-medium px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 w-fit">
+        Conectado a Supabase
+      </span>
+    </header>
+
+    <!-- Panel de Filtros -->
+    <section class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 mb-6">
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+        
+        <!-- Selector Industria -->
+        <div>
+          <label for="select-industria" class="block text-sm font-medium text-slate-700 mb-1">Industria / Rubro</label>
+          <select id="select-industria" class="w-full rounded-lg border-slate-300 border p-2.5 text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+            <option value="Seguros">Aseguradoras / Seguros</option>
+            <option value="Bancos">Bancos y Finanzas</option>
+            <option value="Mineria">Minería y Energía</option>
+            <option value="Construccion">Construcción e Ingeniería</option>
+            <option value="Tecnologia">Tecnología y Software</option>
+            <option value="Salud">Salud y Clínicas</option>
+            <option value="Logistica">Transporte y Logística</option>
+          </select>
+        </div>
+
+        <!-- Selector Provincia (API Georef) -->
+        <div>
+          <label for="select-provincia" class="block text-sm font-medium text-slate-700 mb-1">Provincia</label>
+          <select id="select-provincia" class="w-full rounded-lg border-slate-300 border p-2.5 text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+            <option value="">Cargando provincias...</option>
+          </select>
+        </div>
+
+        <!-- Selector Ciudad (API Georef) -->
+        <div>
+          <label for="select-ciudad" class="block text-sm font-medium text-slate-700 mb-1">Ciudad / Localidad</label>
+          <select id="select-ciudad" disabled class="w-full rounded-lg border-slate-300 border p-2.5 text-sm bg-slate-100 text-slate-500 focus:ring-2 focus:ring-blue-500 outline-none">
+            <option value="">Selecciona provincia primero</option>
+          </select>
+        </div>
+
+        <!-- Botón Buscar -->
+        <div>
+          <button id="btn-buscar" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-lg text-sm transition cursor-pointer">
+            Buscar Correos
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Barra de acciones sobre resultados -->
+    <section id="barra-acciones" class="hidden bg-slate-900 text-white p-4 rounded-xl mb-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="text-sm">
+        <span id="contador-seleccionados" class="font-bold text-blue-400">0</span> correos seleccionados
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button id="btn-copiar" class="bg-slate-700 hover:bg-slate-600 text-xs font-medium px-3 py-2 rounded-lg transition cursor-pointer">
+          Copiar emails
+        </button>
+        <button id="btn-gmail-cco" class="bg-emerald-600 hover:bg-emerald-500 text-xs font-medium px-3 py-2 rounded-lg transition cursor-pointer">
+          Abrir en Gmail (CCO)
+        </button>
+        <button id="btn-enviar-smtp" class="bg-blue-600 hover:bg-blue-500 text-xs font-medium px-3 py-2 rounded-lg transition cursor-pointer">
+          Envío Automático SMTP
+        </button>
+      </div>
+    </section>
+
+    <!-- Tabla de Resultados -->
+    <section class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="bg-slate-100 border-b border-slate-200 text-xs uppercase text-slate-600">
+              <th class="p-3.5 w-10">
+                <input type="checkbox" id="check-todos" class="rounded border-slate-300" />
+              </th>
+              <th class="p-3.5">Empresa</th>
+              <th class="p-3.5">Email RR. HH.</th>
+              <th class="p-3.5">Sitio Web</th>
+              <th class="p-3.5">Confianza</th>
+            </tr>
+          </thead>
+          <tbody id="tabla-resultados" class="divide-y divide-slate-200 text-sm">
+            <tr>
+              <td colspan="5" class="p-8 text-center text-slate-400">
+                Elige una industria, provincia y ciudad, y haz clic en "Buscar Correos".
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
