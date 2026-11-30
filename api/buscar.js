@@ -20,11 +20,11 @@ function clasificarConfianza(email) {
   return 'baja';
 }
 
-// Timeout reducido a 2.5s por cada web para evitar el Timeout de Vercel
+// Timeout reducido a 1.5s para no superar los 10s de Vercel
 async function extraerEmailsDeUrl(url) {
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
+    const timeout = setTimeout(() => controller.abort(), 1500);
 
     const res = await fetch(url, {
       signal: controller.signal,
@@ -57,11 +57,11 @@ export default async function handler(req, res) {
   }
 
   if (!SERPER_API_KEY) {
-    return res.status(500).json({ error: 'Falta configurar SERPER_API_KEY en las variables de Vercel' });
+    return res.status(500).json({ error: 'Falta la variable SERPER_API_KEY en Vercel' });
   }
 
   try {
-    // 1. Revisar caché
+    // 1. Verificar caché existente
     if (!forzarRefresco) {
       const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
       const { data: cache } = await supabaseAdmin
@@ -85,7 +85,7 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. Consulta a Serper.dev en Texto Plano
+    // 2. Consulta limpia en texto plano a Serper API
     const query = `${ciudad} ${provincia} ${industria} rrhh recursos humanos contacto email`;
 
     const serperRes = await fetch('https://google.serper.dev/search', {
@@ -100,15 +100,15 @@ export default async function handler(req, res) {
     const serperData = await serperRes.json();
 
     if (!serperRes.ok || serperData.message) {
-      return res.status(500).json({ error: serperData.message || 'Error en la respuesta de Serper API' });
+      return res.status(500).json({ error: serperData.message || 'Error al conectar con Serper API' });
     }
 
     const items = serperData.organic || [];
     const nuevasEmpresas = [];
 
-    // 3. Extraer emails en paralelo de los fragmentos y las webs
+    // 3. Procesar solo los primeros 4 resultados para responder rápido
     await Promise.all(
-      items.slice(0, 8).map(async (item) => {
+      items.slice(0, 4).map(async (item) => {
         const emailsEnSnippet = (item.snippet || '').match(EMAIL_REGEX) || [];
         const emailsEnWeb = await extraerEmailsDeUrl(item.link);
         const todosLosEmails = [...new Set([...emailsEnSnippet, ...emailsEnWeb].map(e => e.toLowerCase()))]
@@ -130,14 +130,14 @@ export default async function handler(req, res) {
       })
     );
 
-    // 4. Guardar resultados en Supabase
+    // 4. Guardar resultados en Supabase si se encontraron datos
     if (nuevasEmpresas.length > 0) {
       await supabaseAdmin
         .from('empresas')
         .upsert(nuevasEmpresas, { onConflict: 'nombre,email_rrhh,ciudad', ignoreDuplicates: true });
     }
 
-    // 5. Actualizar registro de caché
+    // 5. Actualizar registro en caché
     await supabaseAdmin
       .from('busquedas_cache')
       .upsert(
@@ -145,7 +145,7 @@ export default async function handler(req, res) {
         { onConflict: 'industria,provincia,ciudad' }
       );
 
-    // 6. Devolver los datos ordenados
+    // 6. Retornar empresas encontradas
     const { data: resultadoFinal } = await supabaseAdmin
       .from('empresas')
       .select('*')
@@ -164,12 +164,19 @@ export default async function handler(req, res) {
 
 ---
 
-### Verificación Final en Vercel
-1. Reemplaza el archivo `buscar.js` en tu repositorio.
-2. Entra a tu panel de **Vercel** > **Settings** > **Environment Variables**.
-3. Asegúrate de tener cargada la variable `SERPER_API_KEY` con tu clave de Serper.dev.
-4. Realiza un nuevo *Redeploy*.
+### Pasos finales para aplicar el cambio
 
-<ElicitationsGroup message="¿Quieres revisar los logs exactos del fallo en Vercel?">
-  <Elicitation label="Ver logs de Vercel" query="¿Dónde puedo ver el mensaje exacto de error en el panel de Vercel (Runtime Logs)?"/>
+<Steps>
+  <Step subtitle="Código" title="Guardar el nuevo api/buscar.js">
+    Sustituye el contenido completo del archivo `api/buscar.js` en tu proyecto por el código anterior y sube los cambios (git push).
+    *Verification:* Asegúrate de guardar el archivo antes de hacer el despliegue.
+  </Step>
+  <Step subtitle="Vercel" title="Hacer Redeploy">
+    Ve a la pestaña **Deployments** de tu proyecto en Vercel, haz clic en los tres puntos del último despliegue y selecciona **Redeploy**.
+    *Verification:* El nuevo despliegue incluirá los tiempos de ejecución optimizados.
+  </Step>
+</Steps>
+
+<ElicitationsGroup message="Si continúas experimentando inconvenientes tras el despliegue:">
+  <Elicitation label="Ver logs de Vercel" query="¿Cómo abro y reviso los Runtime Logs en Vercel para ver los errores del backend en tiempo real?"/>
 </ElicitationsGroup>
