@@ -1,11 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseAdmin = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+// Inicialización segura de Supabase
+const supabaseUrl = process.env.SUPABASE_URL || '';
+const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const supabaseAdmin = (supabaseUrl && supabaseKey) ? createClient(supabaseUrl, supabaseKey) : null;
 
-const SERPER_API_KEY = process.env.SERPER_API_KEY;
+const SERPER_API_KEY = process.env.SERPER_API_KEY || '';
 const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const DOMINIOS_IGNORADOS = ['example.com', 'sentry.io', 'wixpress.com', 'w3.org', 'schema.org', 'google.com', 'facebook.com', 'instagram.com'];
 
@@ -21,42 +21,51 @@ function clasificarConfianza(email) {
 }
 
 export default async function handler(req, res) {
+  // Garantizar siempre respuesta en formato JSON
+  res.setHeader('Content-Type', 'application/json');
+
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Método no permitido' });
   }
 
-  const { industria, provincia, ciudad, forzarRefresco = false } = req.body;
+  const { industria, provincia, ciudad, forzarRefresco = false } = req.body || {};
 
   if (!industria || !provincia || !ciudad) {
     return res.status(400).json({ error: 'Faltan parámetros de búsqueda' });
   }
 
   if (!SERPER_API_KEY) {
-    return res.status(500).json({ error: 'Falta configurar SERPER_API_KEY en Vercel' });
+    return res.status(500).json({ error: 'Falta la variable SERPER_API_KEY en Vercel' });
   }
 
   try {
-    // 1. Revisar caché en Supabase
-    if (!forzarRefresco) {
-      const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      const { data: cache } = await supabaseAdmin
-        .from('busquedas_cache')
-        .select('*')
-        .eq('industria', industria)
-        .eq('provincia', provincia)
-        .eq('ciudad', ciudad)
-        .gte('updated_at', hace30Dias)
-        .single();
-
-      if (cache) {
-        const { data: empresasCacheadas } = await supabaseAdmin
-          .from('empresas')
+    // 1. Intentar consultar caché de Supabase (sin bloquear si falla)
+    if (supabaseAdmin && !forzarRefresco) {
+      try {
+        const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+        const { data: cache } = await supabaseAdmin
+          .from('busquedas_cache')
           .select('*')
           .eq('industria', industria)
           .eq('provincia', provincia)
-          .ilike('ciudad', `%${ciudad}%`);
+          .eq('ciudad', ciudad)
+          .gte('updated_at', hace30Dias)
+          .maybeSingle();
 
-        return res.status(200).json({ fuente: 'cache', empresas: empresasCacheadas || [] });
+        if (cache) {
+          const { data: empresasCacheadas } = await supabaseAdmin
+            .from('empresas')
+            .select('*')
+            .eq('industria', industria)
+            .eq('provincia', provincia)
+            .ilike('ciudad', `%${ciudad}%`);
+
+          if (empresasCacheadas && empresasCacheadas.length > 0) {
+            return res.status(200).json({ fuente: 'cache', empresas: empresasCacheadas });
+          }
+        }
+      } catch (cacheErr) {
+        console.warn('Error al leer caché (se continúa con la búsqueda en vivo):', cacheErr);
       }
     }
 
@@ -75,13 +84,13 @@ export default async function handler(req, res) {
     const serperData = await serperRes.json();
 
     if (!serperRes.ok || serperData.message) {
-      return res.status(500).json({ error: serperData.message || 'Clave de Serper inválida o error en la API' });
+      return res.status(500).json({ error: serperData.message || 'Error en respuesta de Serper API' });
     }
 
     const items = serperData.organic || [];
     const nuevasEmpresas = [];
 
-    // 3. Procesamiento ultrarrápido desde los snippets de la API
+    // 3. Procesar resultados de los snippets directamente
     for (const item of items) {
       const textoCompleto = `${item.title || ''} ${item.snippet || ''}`;
       const emailsEncontrados = (textoCompleto.match(EMAIL_REGEX) || [])
@@ -92,47 +101,40 @@ export default async function handler(req, res) {
 
       for (const email of emailsEncontrados) {
         nuevasEmpresas.push({
-          nombre: nombreLimpio || new URL(item.link).hostname,
+          nombre: nombreLimpio || 'Empresa Local',
           industria,
           provincia,
           ciudad,
-          sitio_web: item.link,
+          sitio_web: item.link || '',
           email_rrhh: email,
           nivel_confianza: clasificarConfianza(email)
         });
       }
     }
 
-    // 4. Guardar en Supabase
-    if (nuevasEmpresas.length > 0) {
-      await supabaseAdmin
-        .from('empresas')
-        .upsert(nuevasEmpresas, { onConflict: 'nombre,email_rrhh,ciudad', ignoreDuplicates: true });
+    // 4. Intentar guardar en Supabase de fondo (sin romper la respuesta si falla)
+    if (supabaseAdmin && nuevasEmpresas.length > 0) {
+      try {
+        await supabaseAdmin
+          .from('empresas')
+          .upsert(nuevasEmpresas, { onConflict: 'nombre,email_rrhh,ciudad', ignoreDuplicates: true });
+
+        await supabaseAdmin
+          .from('busquedas_cache')
+          .upsert(
+            { industria, provincia, ciudad, resultados_count: nuevasEmpresas.length, updated_at: new Date().toISOString() },
+            { onConflict: 'industria,provincia,ciudad' }
+          );
+      } catch (dbSaveErr) {
+        console.warn('Error al guardar en Supabase:', dbSaveErr);
+      }
     }
 
-    // 5. Actualizar registro de caché
-    await supabaseAdmin
-      .from('busquedas_cache')
-      .upsert(
-        { industria, provincia, ciudad, resultados_count: nuevasEmpresas.length, updated_at: new Date().toISOString() },
-        { onConflict: 'industria,provincia,ciudad' }
-      );
+    // 5. Retornar los resultados procesados
+    return res.status(200).json({ fuente: 'web', empresas: nuevasEmpresas });
 
-    // 6. Retornar empresas
-    const { data: resultadoFinal } = await supabaseAdmin
-      .from('empresas')
-      .select('*')
-      .eq('industria', industria)
-      .eq('provincia', provincia)
-      .ilike('ciudad', `%${ciudad}%`)
-      .order('nivel_confianza', { ascending: true });
-
-    return res.status(200).json({ fuente: 'web', empresas: resultadoFinal || [] });
   } catch (err) {
     console.error(err);
-    return res.status(500).json({ error: `Error interno: ${err.message}` });
+    return res.status(500).json({ error: `Error interno en el servidor: ${err.message}` });
   }
 }
-```[cite: 2]
-
-Haz el **Redeploy** en Vercel después de cambiar la clave y actualizar el código. Funcionará de inmediato.
