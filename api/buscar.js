@@ -1,18 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 
-// En Vercel configurarás estas variables de entorno
 const supabaseAdmin = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
 
-// Tu clave de Serper.dev en las variables de entorno de Vercel
 const SERPER_API_KEY = process.env.SERPER_API_KEY;
-
-// Expresión regular para capturar correos electrónicos
 const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-
-// Filtrar correos basura (imágenes, ejemplos, plataformas)
 const DOMINIOS_IGNORADOS = ['example.com', 'sentry.io', 'wixpress.com', 'w3.org', 'schema.org', 'google.com', 'facebook.com', 'instagram.com'];
 
 function clasificarConfianza(email) {
@@ -26,14 +20,15 @@ function clasificarConfianza(email) {
   return 'baja';
 }
 
+// Timeout reducido a 2.5s por cada web para evitar el Timeout de Vercel
 async function extraerEmailsDeUrl(url) {
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4500); // Máx 4.5s por web para no colgar la función
+    const timeout = setTimeout(() => controller.abort(), 2500);
 
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BuscadorLaboralBot/1.0)' }
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
     });
     clearTimeout(timeout);
 
@@ -61,8 +56,12 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Faltan parámetros de búsqueda' });
   }
 
+  if (!SERPER_API_KEY) {
+    return res.status(500).json({ error: 'Falta configurar SERPER_API_KEY en las variables de Vercel' });
+  }
+
   try {
-    // 1. Revisar si ya buscamos esto en los últimos 30 días (Caché compartido)
+    // 1. Revisar caché
     if (!forzarRefresco) {
       const hace30Dias = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
       const { data: cache } = await supabaseAdmin
@@ -86,7 +85,7 @@ export default async function handler(req, res) {
       }
     }
 
-    // 2. Consulta de TEXTO PLANO limpia para el plan GRATUITO de Serper.dev
+    // 2. Consulta a Serper.dev en Texto Plano
     const query = `${ciudad} ${provincia} ${industria} rrhh recursos humanos contacto email`;
 
     const serperRes = await fetch('https://google.serper.dev/search', {
@@ -100,23 +99,21 @@ export default async function handler(req, res) {
 
     const serperData = await serperRes.json();
 
-    if (serperData.message) {
-      return res.status(500).json({ error: serperData.message });
+    if (!serperRes.ok || serperData.message) {
+      return res.status(500).json({ error: serperData.message || 'Error en la respuesta de Serper API' });
     }
 
-    // Serper devuelve los resultados orgánicos dentro de 'organic'
     const items = serperData.organic || [];
     const nuevasEmpresas = [];
 
-    // 3. Extraer emails del fragmento de Serper y visitando la web en paralelo
+    // 3. Extraer emails en paralelo de los fragmentos y las webs
     await Promise.all(
-      items.map(async (item) => {
+      items.slice(0, 8).map(async (item) => {
         const emailsEnSnippet = (item.snippet || '').match(EMAIL_REGEX) || [];
         const emailsEnWeb = await extraerEmailsDeUrl(item.link);
         const todosLosEmails = [...new Set([...emailsEnSnippet, ...emailsEnWeb].map(e => e.toLowerCase()))]
           .filter(e => !DOMINIOS_IGNORADOS.some(dom => e.endsWith(dom)));
 
-        // Limpiar título de la empresa
         const nombreLimpio = item.title.split('|')[0].split('-')[0].trim().slice(0, 80);
 
         for (const email of todosLosEmails) {
@@ -133,14 +130,14 @@ export default async function handler(req, res) {
       })
     );
 
-    // 4. Guardar resultados en Supabase (ignorando duplicados)
+    // 4. Guardar resultados en Supabase
     if (nuevasEmpresas.length > 0) {
       await supabaseAdmin
         .from('empresas')
         .upsert(nuevasEmpresas, { onConflict: 'nombre,email_rrhh,ciudad', ignoreDuplicates: true });
     }
 
-    // 5. Actualizar caché de búsqueda
+    // 5. Actualizar registro de caché
     await supabaseAdmin
       .from('busquedas_cache')
       .upsert(
@@ -148,7 +145,7 @@ export default async function handler(req, res) {
         { onConflict: 'industria,provincia,ciudad' }
       );
 
-    // 6. Devolver lista ordenada por mayor confianza primero
+    // 6. Devolver los datos ordenados
     const { data: resultadoFinal } = await supabaseAdmin
       .from('empresas')
       .select('*')
@@ -160,14 +157,19 @@ export default async function handler(req, res) {
     return res.status(200).json({ fuente: 'web', empresas: resultadoFinal || [] });
   } catch (err) {
     console.error(err);
-    return res.status(500).json({ error: 'Error interno al buscar empresas' });
+    return res.status(500).json({ error: `Error interno: ${err.message}` });
   }
 }
 ```[cite: 2]
 
 ---
 
-### Último paso obligatorio en Vercel
-1. Ve al panel de **Vercel** > Tu Proyecto > **Settings** > **Environment Variables**.
-2. Añade la clave `SERPER_API_KEY` pegando tu API Key obtenida de Serper.dev.
-3. Despliega de nuevo tu proyecto (*Redeploy*).
+### Verificación Final en Vercel
+1. Reemplaza el archivo `buscar.js` en tu repositorio.
+2. Entra a tu panel de **Vercel** > **Settings** > **Environment Variables**.
+3. Asegúrate de tener cargada la variable `SERPER_API_KEY` con tu clave de Serper.dev.
+4. Realiza un nuevo *Redeploy*.
+
+<ElicitationsGroup message="¿Quieres revisar los logs exactos del fallo en Vercel?">
+  <Elicitation label="Ver logs de Vercel" query="¿Dónde puedo ver el mensaje exacto de error en el panel de Vercel (Runtime Logs)?"/>
+</ElicitationsGroup>
